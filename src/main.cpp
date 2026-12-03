@@ -9,7 +9,7 @@
 using tvx::Status;
 
 // =============================================================== model
-struct Arc { tvx::Archive a; std::vector<std::wstring> names; std::wstring pathW; };
+struct ArchiveFile { tvx::Archive a; std::vector<std::wstring> names; std::wstring pathW; };
 
 struct Item {
     std::wstring name, type, full; bool dir = false, up = false, hasTime = false, hasCrc = true;
@@ -20,7 +20,7 @@ enum Col { C_NAME, C_SIZE, C_PACKED, C_TYPE, C_MOD, C_CRC };
 static struct {
     HWND wnd = nullptr, tb = nullptr, list = nullptr, status = nullptr, addr = nullptr, upBtn = nullptr;
     HIMAGELIST il = nullptr; HICON hApp = nullptr, hArcSm = nullptr; HFONT font = nullptr; int dpi = 96;
-    Arc arc; bool inArc = false; std::wstring arcDir; fs::path fsDir;
+    ArchiveFile arc; bool inArc = false; std::wstring arcDir; fs::path fsDir;
     std::vector<Item> items; std::vector<int> cols; int sortCol = 0; bool asc = true;
     std::string pw; std::map<std::wstring, int> iconCache; std::map<std::wstring, std::wstring> typeCache;
     std::vector<fs::path> pendingAdd; int folderIcon = 0;
@@ -35,8 +35,8 @@ static std::wstring entryW(const tvx::Entry& e) {
     for (auto& c : w) if (c == L'\\') c = L'/';
     return w;
 }
-static bool loadArc(const fs::path& p, Arc& out, Status* stOut = nullptr) {
-    Arc a; Status st = a.a.open(p);
+static bool loadArc(const fs::path& p, ArchiveFile& out, Status* stOut = nullptr) {
+    ArchiveFile a; Status st = a.a.open(p);
     if (stOut) *stOut = st;
     if (st != Status::Ok) return false;
     for (auto& e : a.a.entries) a.names.push_back(entryW(e));
@@ -234,7 +234,7 @@ static std::vector<int> selectedRows() {
 
 // =============================================================== archive navigation
 static void openArchive(const fs::path& p) {
-    Arc a; Status st;
+    ArchiveFile a; Status st;
     if (!loadArc(p, a, &st)) { msgStatus(G.wnd, st); return; }
     G.arc = std::move(a); G.inArc = true; G.arcDir.clear(); G.pw.clear(); G.fsDir = p.parent_path();
     setupColumns(); populate();
@@ -262,7 +262,7 @@ static bool askPassword(HWND parent, const std::wstring& file) {
     PwParams p{file}; if (runDialog(IDD_PASSWORD, parent, pwProc, (LPARAM)&p) != IDOK) return false;
     G.pw = toU8(p.pw); return true;
 }
-static Status readWithPw(HWND parent, const Arc& A, int i, std::vector<uint8_t>& out) {
+static Status readWithPw(HWND parent, const ArchiveFile& A, int i, std::vector<uint8_t>& out) {
     for (;;) {
         Status st = A.a.read(A.a.entries[i], G.pw, out);
         if (st == Status::NeedPassword || st == Status::WrongPassword) {
@@ -274,7 +274,7 @@ static Status readWithPw(HWND parent, const Arc& A, int i, std::vector<uint8_t>&
     }
 }
 struct ExtractStats { int ok = 0, failed = 0; bool canceled = false; };
-static ExtractStats extractEntries(const Arc& A, const std::vector<int>& idx, const std::wstring& strip, const fs::path& dest, int ow, Progress& pr) {
+static ExtractStats extractEntries(const ArchiveFile& A, const std::vector<int>& idx, const std::wstring& strip, const fs::path& dest, int ow, Progress& pr) {
     ExtractStats st; uint64_t total = 1, done = 0; for (int i : idx) total += A.a.entries[i].usize;
     for (int i : idx) {
         const auto& e = A.a.entries[i]; const std::wstring& name = A.names[i];
@@ -302,8 +302,8 @@ static ExtractStats extractEntries(const Arc& A, const std::vector<int>& idx, co
     }
     pr.step(L"", 100); return st;
 }
-static std::vector<int> allEntries(const Arc& A) { std::vector<int> v; for (size_t i = 0; i < A.a.entries.size(); ++i) v.push_back((int)i); return v; }
-static std::vector<int> entriesForRows(const Arc& A, const std::vector<int>& rows) {
+static std::vector<int> allEntries(const ArchiveFile& A) { std::vector<int> v; for (size_t i = 0; i < A.a.entries.size(); ++i) v.push_back((int)i); return v; }
+static std::vector<int> entriesForRows(const ArchiveFile& A, const std::vector<int>& rows) {
     std::set<int> s;
     for (int r : rows) {
         const Item& it = G.items[r];
@@ -312,7 +312,7 @@ static std::vector<int> entriesForRows(const Arc& A, const std::vector<int>& row
     }
     return {s.begin(), s.end()};
 }
-static void runExtract(HWND parent, const Arc& A, const std::vector<int>& idx, const std::wstring& strip, bool sfxMode = false) {
+static void runExtract(HWND parent, const ArchiveFile& A, const std::vector<int>& idx, const std::wstring& strip, bool sfxMode = false) {
     ExtractParams p; p.dest = (fs::path(A.pathW).parent_path() / archiveStem(A.pathW)).wstring();
     if (runDialog(IDD_EXTRACT, parent, extractProc, (LPARAM)&p) != IDOK) return;
     Progress pr; pr.start(parent, Str::PrgExtract);
@@ -334,7 +334,7 @@ static void collectSources(const fs::path& p, const std::wstring& prefix, std::v
         }
     } else out.push_back({p, prefix + p.filename().wstring(), false});
 }
-static bool rewriteArchive(HWND parent, const fs::path& dest, const Arc* src, const std::function<bool(int)>& keep,
+static bool rewriteArchive(HWND parent, const fs::path& dest, const ArchiveFile* src, const std::function<bool(int)>& keep,
                            const std::vector<AddSrc>& adds, int level, const std::string& pw, const std::string& comment, Str title, bool& canceled,
                            tvx::Format fmt = tvx::Format::Zip, int crypto = 1) {
     fs::path tmp = dest; tmp += L".tvxtmp";
@@ -383,19 +383,19 @@ static void doAdd(const std::vector<fs::path>& sources) {
     else { std::wstring stem = sources.size() == 1 ? first.stem().wstring() : first.parent_path().filename().wstring(); if (stem.empty()) stem = L"archive"; p.name = (first.parent_path() / (stem + L".zip")).wstring(); }
     if (runDialog(IDD_ADD, G.wnd, addProc, (LPARAM)&p) != IDOK) return;
     tvx::Format fmt = (tvx::Format)p.format; fs::path target = p.name; std::error_code ec;
-    Arc existing; bool useExisting = false; std::string comment = toU8(p.comment);
+    ArchiveFile existing; bool useExisting = false; std::string comment = toU8(p.comment);
     if (G.inArc && samePath(target, G.arc.pathW)) { existing = G.arc; useExisting = true; }
     else if (fs::exists(target, ec) && loadArc(target, existing)) useExisting = true;
-    if (useExisting && existing.a.format != fmt) { useExisting = false; existing = Arc(); }       // different format: replace, don't merge
+    if (useExisting && existing.a.format != fmt) { useExisting = false; existing = ArchiveFile(); }       // different format: replace, don't merge
     if (useExisting && comment.empty()) comment = existing.a.comment;
     std::vector<AddSrc> adds; std::wstring prefix = (G.inArc && useExisting && samePath(target, G.arc.pathW)) ? G.arcDir : L"";
     for (auto& s : sources) collectSources(s, prefix, adds);
     bool canceled; std::string pw = toU8(p.pw);
     bool ok = rewriteArchive(G.wnd, target, useExisting ? &existing : nullptr, [](int) { return true; }, adds, p.level, pw, comment, Str::PrgAdd, canceled, fmt, p.enc);
     if (!ok) { if (!canceled) msg(G.wnd, T(Str::MsgIo), MB_ICONERROR); return; }
-    if (p.test) { Arc t; if (loadArc(target, t)) { int bad = 0; for (size_t i = 0; i < t.a.entries.size(); ++i) if (t.a.test(t.a.entries[i], pw) != Status::Ok) ++bad; if (bad) msg(G.wnd, TF(Str::MsgTestBad, bad, L"-"), MB_ICONERROR); } }
+    if (p.test) { ArchiveFile t; if (loadArc(target, t)) { int bad = 0; for (size_t i = 0; i < t.a.entries.size(); ++i) if (t.a.test(t.a.entries[i], pw) != Status::Ok) ++bad; if (bad) msg(G.wnd, TF(Str::MsgTestBad, bad, L"-"), MB_ICONERROR); } }
     if (p.del) for (auto& s : sources) fs::remove_all(s, ec);
-    if (G.inArc && samePath(target, G.arc.pathW)) { Arc a; if (loadArc(target, a)) { G.arc = std::move(a); populate(); } }
+    if (G.inArc && samePath(target, G.arc.pathW)) { ArchiveFile a; if (loadArc(target, a)) { G.arc = std::move(a); populate(); } }
     else if (!G.inArc) populate();
 }
 
@@ -413,19 +413,19 @@ static std::vector<fs::path> pickFiles(HWND parent, bool archivesOnly, bool mult
 static std::vector<fs::path> selectedFsPaths() { std::vector<fs::path> v; for (int r : selectedRows()) v.push_back(G.items[r].full); return v; }
 
 // resolves the archive a command applies to: the open archive, or the archive selected in the file browser
-static bool targetArchive(Arc& out) {
+static bool targetArchive(ArchiveFile& out) {
     if (G.inArc) { out = G.arc; return true; }
     for (int r : selectedRows()) if (!G.items[r].dir && isArchiveExt(G.items[r].name)) { Status st; if (loadArc(G.items[r].full, out, &st)) return true; msgStatus(G.wnd, st); return false; }
     msg(G.wnd, T(Str::MsgNoArc)); return false;
 }
 static void cmdExtract() {
-    Arc A; if (!targetArchive(A)) return;
+    ArchiveFile A; if (!targetArchive(A)) return;
     auto rows = selectedRows();
     if (G.inArc && !rows.empty()) { auto idx = entriesForRows(A, rows); if (!idx.empty()) { runExtract(G.wnd, A, idx, G.arcDir); return; } }
     runExtract(G.wnd, A, allEntries(A), L"");
 }
 static void cmdTest() {
-    Arc A; if (!targetArchive(A)) return;
+    ArchiveFile A; if (!targetArchive(A)) return;
     Progress pr; pr.start(G.wnd, Str::PrgTest); int bad = 0; std::wstring first; size_t n = A.a.entries.size(); std::vector<uint8_t> sink;
     for (size_t i = 0; i < n; ++i) {
         if (!pr.step(A.names[i], (int)(i * 100 / std::max<size_t>(n, 1)))) break;
@@ -458,9 +458,9 @@ static void cmdDelete() {
     }
     if (MessageBoxW(G.wnd, T(Str::MsgDelArc).c_str(), L"Tavrynexo Archive", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     auto idx = entriesForRows(G.arc, rows); std::set<int> drop(idx.begin(), idx.end()); bool canceled;
-    Arc keepCopy = G.arc;
+    ArchiveFile keepCopy = G.arc;
     if (rewriteArchive(G.wnd, G.arc.pathW, &keepCopy, [&](int i) { return !drop.count(i); }, {}, 3, "", G.arc.a.comment, Str::PrgAdd, canceled, G.arc.a.format, 1)) {
-        Arc a; if (loadArc(G.arc.pathW, a)) { G.arc = std::move(a); populate(); }
+        ArchiveFile a; if (loadArc(G.arc.pathW, a)) { G.arc = std::move(a); populate(); }
     } else if (!canceled) msg(G.wnd, T(Str::MsgIo), MB_ICONERROR);
 }
 static void cmdFind() {
@@ -472,7 +472,7 @@ static void cmdFind() {
     SetFocus(G.list);
 }
 static void cmdInfo() {
-    Arc A; if (!targetArchive(A)) return;
+    ArchiveFile A; if (!targetArchive(A)) return;
     uint64_t tot = A.a.totalUnpacked(), pk = A.a.totalPacked(); int dirs = 0, files = 0;
     for (auto& e : A.a.entries) (e.isDir() ? dirs : files)++;
     InfoParams ip; ip.pct = tot ? (int)std::min<uint64_t>(100, pk * 100 / tot) : 0;
@@ -486,11 +486,11 @@ static void cmdComment() {
     if (!G.inArc) { msg(G.wnd, T(Str::MsgNoArc)); return; }
     if (G.arc.a.format != tvx::Format::Zip) { msg(G.wnd, T(Str::MsgZipOnly), MB_ICONWARNING); return; }
     std::wstring c = toW(G.arc.a.comment); if (runDialog(IDD_COMMENT, G.wnd, commentProc, (LPARAM)&c) != IDOK) return;
-    bool canceled; Arc copy = G.arc;
-    if (rewriteArchive(G.wnd, G.arc.pathW, &copy, [](int) { return true; }, {}, 0, "", toU8(c), Str::PrgAdd, canceled)) { Arc a; if (loadArc(G.arc.pathW, a)) G.arc = std::move(a); }
+    bool canceled; ArchiveFile copy = G.arc;
+    if (rewriteArchive(G.wnd, G.arc.pathW, &copy, [](int) { return true; }, {}, 0, "", toU8(c), Str::PrgAdd, canceled)) { ArchiveFile a; if (loadArc(G.arc.pathW, a)) G.arc = std::move(a); }
 }
 static void cmdSfx() {
-    Arc A; if (!targetArchive(A)) return;
+    ArchiveFile A; if (!targetArchive(A)) return;
     if (A.a.format != tvx::Format::Zip) { msg(G.wnd, T(Str::MsgZipOnly), MB_ICONWARNING); return; }
     wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
     fs::path out = fs::path(A.pathW).replace_extension(L".exe");
@@ -523,7 +523,7 @@ static void cmdVirus() {
 }
 static void cmdWizard() {
     int choice = 0; if (runDialog(IDD_WIZARD, G.wnd, wizardProc, (LPARAM)&choice) != IDOK) return;
-    if (choice == 0) { auto f = pickFiles(G.wnd, true, false); if (f.empty()) return; Arc A; Status st; if (!loadArc(f[0], A, &st)) { msgStatus(G.wnd, st); return; } runExtract(G.wnd, A, allEntries(A), L""); }
+    if (choice == 0) { auto f = pickFiles(G.wnd, true, false); if (f.empty()) return; ArchiveFile A; Status st; if (!loadArc(f[0], A, &st)) { msgStatus(G.wnd, st); return; } runExtract(G.wnd, A, allEntries(A), L""); }
     else if (choice == 1) { auto f = pickFiles(G.wnd, false, true); if (!f.empty()) { bool was = G.inArc; if (was) closeArchive(); doAdd(f); } }
     else { auto a = pickFiles(G.wnd, true, false); if (a.empty()) return; openArchive(a[0]); if (!G.inArc) return; auto f = pickFiles(G.wnd, false, true); if (!f.empty()) doAdd(f); }
 }
@@ -748,12 +748,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
     // --- self-extracting mode: this exe carries an appended ZIP
-    { Arc self; if (loadArc(selfPath(), self) && self.a.base > 0 && !self.a.entries.empty()) {
+    { ArchiveFile self; if (loadArc(selfPath(), self) && self.a.base > 0 && !self.a.entries.empty()) {
         runExtract(nullptr, self, allEntries(self), L"", true); return 0; } }
 
     // --- /x <archive> : extract to a folder next to the archive, no main window
     if (argc >= 3 && !wcscmp(argv[1], L"/x")) {
-        Arc A; Status st; if (!loadArc(argv[2], A, &st)) { msgStatus(nullptr, st); return 1; }
+        ArchiveFile A; Status st; if (!loadArc(argv[2], A, &st)) { msgStatus(nullptr, st); return 1; }
         fs::path dest = fs::path(A.pathW).parent_path() / archiveStem(A.pathW);
         Progress pr; pr.start(nullptr, Str::PrgExtract); auto r = extractEntries(A, allEntries(A), L"", dest, 3, pr); pr.end();
         if (r.failed) msg(nullptr, TF(Str::MsgExtOk, r.ok, r.failed), MB_ICONWARNING);
