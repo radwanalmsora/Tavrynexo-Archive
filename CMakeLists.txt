@@ -10,10 +10,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")      # static CRT: the exe runs on any Windows PC, no redistributable needed
 
-add_executable(TavrynexoArchive WIN32
-  src/main.cpp
-  src/zipcore.cpp
-  src/app.rc)
+# Every .cpp in src/ is compiled automatically; fail early with a clear message if the upload is incomplete.
+file(GLOB TVX_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
+foreach(f main.cpp zipcore.cpp crypto.cpp lzma.cpp tar.cpp sevenzip.cpp app.rc resource.h i18n.hpp dialogs.hpp winutil.hpp lzma.hpp crypto.hpp zipcore.hpp app.manifest)
+  if(NOT EXISTS ${CMAKE_SOURCE_DIR}/src/${f})
+    message(FATAL_ERROR "Missing file src/${f} - upload the COMPLETE contents of the zip (all of src/, assets/, tests/, CMakeLists.txt, .github/).")
+  endif()
+endforeach()
+foreach(f app.ico archive.ico toolbar32.bmp toolbar48.bmp)
+  if(NOT EXISTS ${CMAKE_SOURCE_DIR}/assets/${f})
+    message(FATAL_ERROR "Missing file assets/${f} - upload the complete assets/ folder.")
+  endif()
+endforeach()
+message(STATUS "Sources: ${TVX_SOURCES}")
+
+add_executable(TavrynexoArchive WIN32 ${TVX_SOURCES} src/app.rc)
 
 target_compile_definitions(TavrynexoArchive PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_include_directories(TavrynexoArchive PRIVATE src)

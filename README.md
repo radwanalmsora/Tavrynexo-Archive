@@ -9,7 +9,8 @@ Native Windows archive manager, C++20, fully offline, zero third-party libraries
 3. Download the artifact **TavrynexoArchive-windows-x64** → `TavrynexoArchive.exe`.
 
 ## Features
-- ZIP: create, add to existing, delete, extract, test, repair, comment, ZipCrypto password
+- Formats: ZIP (ZipCrypto + **AES-256**), **7z** (LZMA, LZMA2, BCJ, Delta), **TAR**, **TAR.GZ** — create / add / delete / extract / test
+- ZIP-only extras: repair, comment, self-extracting (SFX)
 - Own Deflate/Inflate/CRC32 engine (verified against Python zipfile / unzip)
 - Self-extracting (SFX) archives, Windows Defender scan (offline), Explorer context menu
 - Languages: English, العربية (RTL), 中文, 日本語 (Options → Language)
@@ -21,4 +22,4 @@ Native Windows archive manager, C++20, fully offline, zero third-party libraries
 - `src/i18n.hpp`   all 4 languages
 - `assets/`        generated icons (PNG/ICO/BMP); regenerate with `python tools/make_icons.py`
 
-Notes: ZIP64 (>4 GB) and RAR creation are not supported (RAR is proprietary).
+Notes: ZIP64 (>4 GB), password-protected 7z, ZIP AES-128/192 and RAR are not supported.
