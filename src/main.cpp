@@ -12,7 +12,7 @@ using tvx::Status;
 struct Arc { tvx::Archive a; std::vector<std::wstring> names; std::wstring pathW; };
 
 struct Item {
-    std::wstring name, type, full; bool dir = false, up = false, hasTime = false;
+    std::wstring name, type, full; bool dir = false, up = false, hasTime = false, hasCrc = true;
     uint64_t size = 0, packed = 0; uint32_t crc = 0; FILETIME ft{}; int icon = 0, entry = -1;
 };
 enum Col { C_NAME, C_SIZE, C_PACKED, C_TYPE, C_MOD, C_CRC };
@@ -51,7 +51,18 @@ static void msgStatus(HWND w, Status s) {
     default:                    msg(w, T(Str::MsgIo), MB_ICONERROR); break;
     }
 }
-static bool isArchiveExt(const std::wstring& n) { auto e = lower(fs::path(n).extension().wstring()); return e == L".zip"; }
+static bool isArchiveExt(const std::wstring& n) {
+    std::wstring l = lower(n);
+    for (const wchar_t* e : {L".zip", L".7z", L".tar", L".tar.gz", L".tgz"}) { size_t k = wcslen(e); if (l.size() > k && l.compare(l.size() - k, k, e) == 0) return true; }
+    return false;
+}
+static tvx::Format fmtOfName(const std::wstring& n) { switch (formatFromName(n)) { case 1: return tvx::Format::SevenZip; case 2: return tvx::Format::Tar; case 3: return tvx::Format::TarGz; default: return tvx::Format::Zip; } }
+static std::wstring typeOf(tvx::Format f) { return TF(Str::TypeArc, std::wstring(tvx::Archive::formatName(f))); }
+static std::wstring archiveStem(const fs::path& p) {
+    std::wstring s = p.stem().wstring(); std::wstring l = lower(s);
+    if (l.size() > 4 && l.compare(l.size() - 4, 4, L".tar") == 0) s.resize(s.size() - 4);
+    return s;
+}
 static int dpiScale(int v) { return MulDiv(v, G.dpi, 96); }
 static void dosToFt(uint16_t d, uint16_t t, FILETIME& ft) { DosDateTimeToFileTime(d, t, &ft); }
 
@@ -98,11 +109,11 @@ static bool writeFileData(const fs::path& out, const std::vector<uint8_t>& data,
 // =============================================================== icons
 static int getIcon(const std::wstring& name, bool dir, bool real, const std::wstring& full, std::wstring& type) {
     std::wstring ext = dir ? L"<dir>" : lower(fs::path(name).extension().wstring());
-    bool ownArc = real && !dir && ext == L".zip";          // archives in the file browser use the Tavrynexo archive icon
-    std::wstring key = ownArc ? L"<tvx>" : ((real && !dir && (ext.empty() || ext == L".exe" || ext == L".ico" || ext == L".lnk")) ? lower(full) : ext);
+    bool ownArc = real && !dir && isArchiveExt(name);      // archives in the file browser use the Tavrynexo archive icon
+    std::wstring key = ownArc ? L"<tvx>" + ext : ((real && !dir && (ext.empty() || ext == L".exe" || ext == L".ico" || ext == L".lnk")) ? lower(full) : ext);
     if (auto it = G.iconCache.find(key); it != G.iconCache.end()) { type = G.typeCache[key]; return it->second; }
     int idx = 0;
-    if (ownArc) { idx = ImageList_AddIcon(G.il, G.hArcSm); type = T(Str::TypeZip); }
+    if (ownArc) { idx = ImageList_AddIcon(G.il, G.hArcSm); type = typeOf(fmtOfName(name)); }
     else {
         SHFILEINFOW sfi{}; DWORD fl = SHGFI_ICON | SHGFI_SMALLICON | SHGFI_TYPENAME; if (!real) fl |= SHGFI_USEFILEATTRIBUTES;
         const wchar_t* path = real ? full.c_str() : (dir ? L"folder" : name.c_str());
@@ -150,7 +161,7 @@ static void updateChrome() {
         title = fs::path(G.arc.pathW).filename().wstring();
         std::wstring inner = G.arcDir; std::replace(inner.begin(), inner.end(), L'/', L'\\');
         if (!inner.empty() && inner.back() == L'\\') inner.pop_back();
-        addr = TF(Str::AddrArcFmt, G.arc.pathW + (inner.empty() ? L"" : L"\\" + inner), fmtNum(G.arc.a.totalUnpacked()));
+        addr = TF(Str::AddrArcFmt, G.arc.pathW + (inner.empty() ? L"" : L"\\" + inner), fmtNum(G.arc.a.totalUnpacked()), typeOf(G.arc.a.format));
     } else {
         addr = G.fsDir.empty() ? T(Str::ThisPC) : G.fsDir.wstring();
         title = G.fsDir.empty() ? T(Str::ThisPC) : (G.fsDir.filename().empty() ? G.fsDir.wstring() : G.fsDir.filename().wstring());
@@ -178,7 +189,7 @@ static void populate() {
             std::wstring rest = n.substr(G.arcDir.size()); if (rest.empty()) continue;
             const auto& e = G.arc.a.entries[i]; size_t sl = rest.find(L'/');
             if (sl == std::wstring::npos) {
-                Item it; it.name = rest; it.size = e.usize; it.packed = e.csize; it.crc = e.crc; it.entry = (int)i; dosToFt(e.dosDate, e.dosTime, it.ft); it.hasTime = true;
+                Item it; it.name = rest; it.size = e.usize; it.packed = e.csize; it.crc = e.crc; it.hasCrc = e.hasCrc; it.entry = (int)i; dosToFt(e.dosDate, e.dosTime, it.ft); it.hasTime = true;
                 it.icon = getIcon(rest, false, false, L"", it.type); files.push_back(std::move(it));
             } else {
                 std::wstring fn = rest.substr(0, sl); Item& f = folders[fn];
@@ -302,7 +313,7 @@ static std::vector<int> entriesForRows(const Arc& A, const std::vector<int>& row
     return {s.begin(), s.end()};
 }
 static void runExtract(HWND parent, const Arc& A, const std::vector<int>& idx, const std::wstring& strip, bool sfxMode = false) {
-    ExtractParams p; p.dest = (fs::path(A.pathW).parent_path() / fs::path(A.pathW).stem()).wstring();
+    ExtractParams p; p.dest = (fs::path(A.pathW).parent_path() / archiveStem(A.pathW)).wstring();
     if (runDialog(IDD_EXTRACT, parent, extractProc, (LPARAM)&p) != IDOK) return;
     Progress pr; pr.start(parent, Str::PrgExtract);
     auto st = extractEntries(A, idx, strip, p.dest, p.ow, pr); pr.end();
@@ -324,16 +335,26 @@ static void collectSources(const fs::path& p, const std::wstring& prefix, std::v
     } else out.push_back({p, prefix + p.filename().wstring(), false});
 }
 static bool rewriteArchive(HWND parent, const fs::path& dest, const Arc* src, const std::function<bool(int)>& keep,
-                           const std::vector<AddSrc>& adds, int level, const std::string& pw, const std::string& comment, Str title, bool& canceled) {
+                           const std::vector<AddSrc>& adds, int level, const std::string& pw, const std::string& comment, Str title, bool& canceled,
+                           tvx::Format fmt = tvx::Format::Zip, int crypto = 1) {
     fs::path tmp = dest; tmp += L".tvxtmp";
-    tvx::Writer w; if (!w.begin(tmp)) return false;
+    tvx::Writer w; if (!w.begin(tmp, fmt)) return false;
+    w.setCrypto(crypto);
     Progress pr; pr.start(parent, title); canceled = false; bool ok = true;
     std::set<std::wstring> newNames; for (auto& a : adds) newNames.insert(lower(a.arcName));
     size_t total = adds.size() + (src ? src->a.entries.size() : 0) + 1, done = 0;
     if (src) for (size_t i = 0; i < src->a.entries.size() && ok; ++i, ++done) {
         if (!keep(i) || newNames.count(lower(src->names[i]))) continue;
         if (!pr.step(src->names[i], (int)(done * 100 / total))) { canceled = true; ok = false; break; }
-        std::vector<uint8_t> raw; if (src->a.readRaw(src->a.entries[i], raw) != Status::Ok || w.addRaw(src->a.entries[i], raw) != Status::Ok) ok = false;
+        const auto& se = src->a.entries[i];
+        if (src->a.format == tvx::Format::Zip && fmt == tvx::Format::Zip) {            // fast path: copy compressed bytes untouched
+            std::vector<uint8_t> raw; if (src->a.readRaw(se, raw) != Status::Ok || w.addRaw(se, raw) != Status::Ok) ok = false;
+        } else if (se.isDir()) { if (w.addDir(toU8(src->names[i]), se.dosTime, se.dosDate) != Status::Ok) ok = false; }
+        else {                                                                          // cross-format / non-ZIP: decode and re-encode
+            std::vector<uint8_t> data; Status rs = readWithPw(pr.dlg, *src, (int)i, data);
+            if (rs == Status::NeedPassword || rs == Status::WrongPassword) { canceled = true; ok = false; break; }
+            if (rs != Status::Ok || w.addData(toU8(src->names[i]), data.data(), data.size(), level, "", se.dosTime, se.dosDate, se.attr) != Status::Ok) ok = false;
+        }
     }
     for (auto& a : adds) {
         if (!ok) break; ++done;
@@ -361,16 +382,16 @@ static void doAdd(const std::vector<fs::path>& sources) {
     if (G.inArc) p.name = G.arc.pathW;
     else { std::wstring stem = sources.size() == 1 ? first.stem().wstring() : first.parent_path().filename().wstring(); if (stem.empty()) stem = L"archive"; p.name = (first.parent_path() / (stem + L".zip")).wstring(); }
     if (runDialog(IDD_ADD, G.wnd, addProc, (LPARAM)&p) != IDOK) return;
-    if (lower(fs::path(p.name).extension().wstring()) != L".zip") p.name += L".zip";
-    fs::path target = p.name; std::error_code ec;
+    tvx::Format fmt = (tvx::Format)p.format; fs::path target = p.name; std::error_code ec;
     Arc existing; bool useExisting = false; std::string comment = toU8(p.comment);
     if (G.inArc && samePath(target, G.arc.pathW)) { existing = G.arc; useExisting = true; }
     else if (fs::exists(target, ec) && loadArc(target, existing)) useExisting = true;
+    if (useExisting && existing.a.format != fmt) { useExisting = false; existing = Arc(); }       // different format: replace, don't merge
     if (useExisting && comment.empty()) comment = existing.a.comment;
     std::vector<AddSrc> adds; std::wstring prefix = (G.inArc && useExisting && samePath(target, G.arc.pathW)) ? G.arcDir : L"";
     for (auto& s : sources) collectSources(s, prefix, adds);
     bool canceled; std::string pw = toU8(p.pw);
-    bool ok = rewriteArchive(G.wnd, target, useExisting ? &existing : nullptr, [](int) { return true; }, adds, p.level, pw, comment, Str::PrgAdd, canceled);
+    bool ok = rewriteArchive(G.wnd, target, useExisting ? &existing : nullptr, [](int) { return true; }, adds, p.level, pw, comment, Str::PrgAdd, canceled, fmt, p.enc);
     if (!ok) { if (!canceled) msg(G.wnd, T(Str::MsgIo), MB_ICONERROR); return; }
     if (p.test) { Arc t; if (loadArc(target, t)) { int bad = 0; for (size_t i = 0; i < t.a.entries.size(); ++i) if (t.a.test(t.a.entries[i], pw) != Status::Ok) ++bad; if (bad) msg(G.wnd, TF(Str::MsgTestBad, bad, L"-"), MB_ICONERROR); } }
     if (p.del) for (auto& s : sources) fs::remove_all(s, ec);
@@ -381,7 +402,7 @@ static void doAdd(const std::vector<fs::path>& sources) {
 // =============================================================== commands
 static std::vector<fs::path> pickFiles(HWND parent, bool archivesOnly, bool multi) {
     std::vector<wchar_t> buf(65536); OPENFILENAMEW o{sizeof o}; o.hwndOwner = parent; o.lpstrFile = buf.data(); o.nMaxFile = (DWORD)buf.size();
-    o.lpstrFilter = archivesOnly ? L"ZIP / SFX\0*.zip;*.exe\0*.*\0*.*\0\0" : L"*.*\0*.*\0\0";
+    o.lpstrFilter = archivesOnly ? L"ZIP / 7z / TAR / SFX\0*.zip;*.7z;*.tar;*.gz;*.tgz;*.exe\0*.*\0*.*\0\0" : L"*.*\0*.*\0\0";
     o.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | (multi ? OFN_ALLOWMULTISELECT : 0);
     std::vector<fs::path> r; if (!GetOpenFileNameW(&o)) return r;
     std::wstring first = buf.data(); const wchar_t* p = buf.data() + first.size() + 1;
@@ -438,7 +459,7 @@ static void cmdDelete() {
     if (MessageBoxW(G.wnd, T(Str::MsgDelArc).c_str(), L"Tavrynexo Archive", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     auto idx = entriesForRows(G.arc, rows); std::set<int> drop(idx.begin(), idx.end()); bool canceled;
     Arc keepCopy = G.arc;
-    if (rewriteArchive(G.wnd, G.arc.pathW, &keepCopy, [&](int i) { return !drop.count(i); }, {}, 0, "", G.arc.a.comment, Str::PrgAdd, canceled)) {
+    if (rewriteArchive(G.wnd, G.arc.pathW, &keepCopy, [&](int i) { return !drop.count(i); }, {}, 3, "", G.arc.a.comment, Str::PrgAdd, canceled, G.arc.a.format, 1)) {
         Arc a; if (loadArc(G.arc.pathW, a)) { G.arc = std::move(a); populate(); }
     } else if (!canceled) msg(G.wnd, T(Str::MsgIo), MB_ICONERROR);
 }
@@ -455,7 +476,7 @@ static void cmdInfo() {
     uint64_t tot = A.a.totalUnpacked(), pk = A.a.totalPacked(); int dirs = 0, files = 0;
     for (auto& e : A.a.entries) (e.isDir() ? dirs : files)++;
     InfoParams ip; ip.pct = tot ? (int)std::min<uint64_t>(100, pk * 100 / tot) : 0;
-    ip.rows = {{T(Str::IType), T(Str::TypeZip)}, {L"", L""}, {T(Str::IFolders), fmtNum(dirs)}, {T(Str::IFiles), fmtNum(files)}, {T(Str::ISize), fmtNum(tot)},
+    ip.rows = {{T(Str::IType), typeOf(A.a.format)}, {L"", L""}, {T(Str::IFolders), fmtNum(dirs)}, {T(Str::IFiles), fmtNum(files)}, {T(Str::ISize), fmtNum(tot)},
                {T(Str::IPacked), fmtNum(pk)}, {T(Str::IRatio), std::to_wstring(ip.pct) + L"%"}, {L"", L""},
                {T(Str::IOffset), fmtNum(A.a.base) + L" B"}, {T(Str::IComment), T(A.a.comment.empty() ? Str::IAbsent : Str::IPresent)},
                {T(Str::IEnc), T(A.a.hasEncrypted() ? Str::IPresent : Str::IAbsent)}};
@@ -463,12 +484,14 @@ static void cmdInfo() {
 }
 static void cmdComment() {
     if (!G.inArc) { msg(G.wnd, T(Str::MsgNoArc)); return; }
+    if (G.arc.a.format != tvx::Format::Zip) { msg(G.wnd, T(Str::MsgZipOnly), MB_ICONWARNING); return; }
     std::wstring c = toW(G.arc.a.comment); if (runDialog(IDD_COMMENT, G.wnd, commentProc, (LPARAM)&c) != IDOK) return;
     bool canceled; Arc copy = G.arc;
     if (rewriteArchive(G.wnd, G.arc.pathW, &copy, [](int) { return true; }, {}, 0, "", toU8(c), Str::PrgAdd, canceled)) { Arc a; if (loadArc(G.arc.pathW, a)) G.arc = std::move(a); }
 }
 static void cmdSfx() {
     Arc A; if (!targetArchive(A)) return;
+    if (A.a.format != tvx::Format::Zip) { msg(G.wnd, T(Str::MsgZipOnly), MB_ICONWARNING); return; }
     wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
     fs::path out = fs::path(A.pathW).replace_extension(L".exe");
     std::ifstream exe(self, std::ios::binary), zip(A.pathW, std::ios::binary); std::ofstream o(out, std::ios::binary | std::ios::trunc);
@@ -480,6 +503,7 @@ static void cmdRepair() {
     fs::path src;
     if (G.inArc) src = G.arc.pathW;
     else { bool f = false; for (int r : selectedRows()) if (!G.items[r].dir) { src = G.items[r].full; f = true; break; } if (!f) { msg(G.wnd, T(Str::MsgNoArc)); return; } }
+    if (fmtOfName(src.wstring()) != tvx::Format::Zip) { msg(G.wnd, T(Str::MsgZipOnly), MB_ICONWARNING); return; }
     fs::path dst = src.parent_path() / (L"fixed." + src.filename().wstring());
     Progress pr; pr.start(G.wnd, Str::PrgRepair); pr.step(src.filename().wstring(), 50); int n = tvx::repair(src, dst); pr.end();
     if (n > 0) { msg(G.wnd, TF(Str::MsgRepOk, n, dst.wstring())); if (!G.inArc) populate(); } else { std::error_code ec; fs::remove(dst, ec); msg(G.wnd, T(Str::MsgRepNone), MB_ICONWARNING); }
@@ -510,21 +534,27 @@ static void regStr(const std::wstring& key, const wchar_t* name, const std::wstr
     RegSetKeyValueW(HKEY_CURRENT_USER, (L"Software\\Classes\\" + key).c_str(), name, REG_SZ, val.c_str(), (DWORD)((val.size() + 1) * sizeof(wchar_t)));
 }
 static void shellIntegration(bool on) {
-    const wchar_t* roots[] = {L"Tavrynexo.Archive", L"*\\shell\\Tavrynexo.Add", L"Directory\\shell\\Tavrynexo.Add", L"SystemFileAssociations\\.zip\\shell\\Tavrynexo.Extract", L".zip\\OpenWithProgids"};
+    static const wchar_t* exts[] = {L".zip", L".7z", L".tar", L".gz", L".tgz"};
     if (!on) {
-        for (int i = 0; i < 4; ++i) RegDeleteTreeW(HKEY_CURRENT_USER, (L"Software\\Classes\\" + std::wstring(roots[i])).c_str());
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Classes\\.zip\\OpenWithProgids", L"Tavrynexo.Archive"); return;
+        for (const wchar_t* k : {L"Tavrynexo.Archive", L"*\\shell\\Tavrynexo.Add", L"Directory\\shell\\Tavrynexo.Add"}) RegDeleteTreeW(HKEY_CURRENT_USER, (L"Software\\Classes\\" + std::wstring(k)).c_str());
+        for (const wchar_t* e : exts) {
+            RegDeleteTreeW(HKEY_CURRENT_USER, (L"Software\\Classes\\SystemFileAssociations\\" + std::wstring(e) + L"\\shell\\Tavrynexo.Extract").c_str());
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, (L"Software\\Classes\\" + std::wstring(e) + L"\\OpenWithProgids").c_str(), L"Tavrynexo.Archive");
+        }
+        return;
     }
     std::wstring exe = L"\"" + selfPath() + L"\"";
     regStr(L"Tavrynexo.Archive", nullptr, L"Tavrynexo Archive");
     regStr(L"Tavrynexo.Archive\\DefaultIcon", nullptr, exe + L",-2");
     regStr(L"Tavrynexo.Archive\\shell\\open\\command", nullptr, exe + L" \"%1\"");
-    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Classes\\.zip\\OpenWithProgids", L"Tavrynexo.Archive", REG_NONE, nullptr, 0);
     for (const wchar_t* k : {L"*\\shell\\Tavrynexo.Add", L"Directory\\shell\\Tavrynexo.Add"}) {
         regStr(k, nullptr, T(Str::CtxAdd)); regStr(k, L"Icon", exe + L",0"); regStr(std::wstring(k) + L"\\command", nullptr, exe + L" /add \"%1\"");
     }
-    std::wstring k = L"SystemFileAssociations\\.zip\\shell\\Tavrynexo.Extract";
-    regStr(k, nullptr, T(Str::CtxExtract)); regStr(k, L"Icon", exe + L",0"); regStr(k + L"\\command", nullptr, exe + L" /x \"%1\"");
+    for (const wchar_t* e : exts) {
+        RegSetKeyValueW(HKEY_CURRENT_USER, (L"Software\\Classes\\" + std::wstring(e) + L"\\OpenWithProgids").c_str(), L"Tavrynexo.Archive", REG_NONE, nullptr, 0);
+        std::wstring k = L"SystemFileAssociations\\" + std::wstring(e) + L"\\shell\\Tavrynexo.Extract";
+        regStr(k, nullptr, T(Str::CtxExtract)); regStr(k, L"Icon", exe + L",0"); regStr(k + L"\\command", nullptr, exe + L" /x \"%1\"");
+    }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 static void loadLang() {
@@ -686,7 +716,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     case C_PACKED: if (!it.up) t = fmtNum(it.packed); break;
                     case C_TYPE: t = it.type; break;
                     case C_MOD: if (it.hasTime) t = fmtTime(it.ft); break;
-                    case C_CRC: if (!it.dir) { wchar_t b[16]; swprintf(b, 16, L"%08X", it.crc); t = b; } break;
+                    case C_CRC: if (!it.dir && it.hasCrc) { wchar_t b[16]; swprintf(b, 16, L"%08X", it.crc); t = b; } break;
                     }
                     wcsncpy_s(di->item.pszText, di->item.cchTextMax, t.c_str(), _TRUNCATE);
                 }
@@ -724,7 +754,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     // --- /x <archive> : extract to a folder next to the archive, no main window
     if (argc >= 3 && !wcscmp(argv[1], L"/x")) {
         Arc A; Status st; if (!loadArc(argv[2], A, &st)) { msgStatus(nullptr, st); return 1; }
-        fs::path dest = fs::path(A.pathW).parent_path() / fs::path(A.pathW).stem();
+        fs::path dest = fs::path(A.pathW).parent_path() / archiveStem(A.pathW);
         Progress pr; pr.start(nullptr, Str::PrgExtract); auto r = extractEntries(A, allEntries(A), L"", dest, 3, pr); pr.end();
         if (r.failed) msg(nullptr, TF(Str::MsgExtOk, r.ok, r.failed), MB_ICONWARNING);
         else if (!r.canceled) ShellExecuteW(nullptr, L"open", dest.c_str(), nullptr, nullptr, SW_SHOWNORMAL);

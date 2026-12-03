@@ -43,7 +43,13 @@ X(ColCRC,     L"CRC32", L"CRC32", L"CRC32", L"CRC32") \
 X(TypeFolder, L"File folder", L"مجلد ملفات", L"文件夹", L"ファイル フォルダー") \
 X(TypeZip,    L"ZIP archive", L"أرشيف ZIP", L"ZIP 压缩文件", L"ZIP アーカイブ") \
 X(ThisPC,     L"This PC", L"هذا الكمبيوتر", L"此电脑", L"PC") \
-X(AddrArcFmt, L"{0} - ZIP archive, unpacked size {1} bytes", L"{0} - أرشيف ZIP، الحجم بعد الفك {1} بايت", L"{0} - ZIP 压缩文件，解压后大小 {1} 字节", L"{0} - ZIP アーカイブ、展開後サイズ {1} バイト") \
+X(AddrArcFmt, L"{0} - {2}, unpacked size {1} bytes", L"{0} - {2}، الحجم بعد الفك {1} بايت", L"{0} - {2}，解压后大小 {1} 字节", L"{0} - {2}、展開後サイズ {1} バイト") \
+X(TypeArc,    L"{0} archive", L"أرشيف {0}", L"{0} 压缩文件", L"{0} アーカイブ") \
+X(FormatLbl,  L"Archive format", L"صيغة الأرشيف", L"压缩格式", L"アーカイブ形式") \
+X(EncLbl,     L"Encryption method", L"طريقة التشفير", L"加密方式", L"暗号化方式") \
+X(EncZip,     L"ZipCrypto (legacy)", L"ZipCrypto (قديم)", L"ZipCrypto (旧式)", L"ZipCrypto (旧式)") \
+X(EncAes,     L"AES-256 (recommended)", L"AES-256 (موصى به)", L"AES-256 (推荐)", L"AES-256 (推奨)") \
+X(MsgZipOnly, L"This command is available for ZIP archives only.", L"هذا الأمر متاح لأرشيفات ZIP فقط.", L"此命令仅适用于 ZIP 压缩文件。", L"このコマンドは ZIP アーカイブでのみ使用できます。") \
 X(StatArc,    L"Total {0} folders, {1} files, {2} bytes", L"الإجمالي {0} مجلدات، {1} ملفات، {2} بايت", L"共 {0} 个文件夹，{1} 个文件，{2} 字节", L"合計 {0} フォルダー、{1} ファイル、{2} バイト") \
 X(StatFs,     L"Total {0} bytes in {1} files", L"الإجمالي {0} بايت في {1} ملفات", L"共 {1} 个文件，{0} 字节", L"合計 {1} ファイル、{0} バイト") \
 X(StatFsDir,  L"Total {2} folders, {0} bytes in {1} files", L"الإجمالي {2} مجلدات، {0} بايت في {1} ملفات", L"共 {2} 个文件夹，{1} 个文件，{0} 字节", L"合計 {2} フォルダー、{1} ファイル、{0} バイト") \
@@ -97,7 +103,7 @@ X(Next,       L"Next >", L"التالي >", L"下一步 >", L"次へ >") \
 X(FindTitle,  L"Find", L"بحث", L"查找", L"検索") \
 X(FindLbl,    L"Find files whose name contains:", L"ابحث عن الملفات التي يحتوي اسمها على:", L"查找名称包含以下内容的文件：", L"名前に次を含むファイルを検索:") \
 X(CmtTitle,   L"Archive comment", L"تعليق الأرشيف", L"压缩文件注释", L"アーカイブのコメント") \
-X(AboutBody,  L"Tavrynexo Archive 1.0\nA fast, offline ZIP archiver.\n\nNo internet connection required.", L"Tavrynexo Archive 1.0\nأداة أرشفة ZIP سريعة تعمل دون إنترنت.\n\nلا يتطلب اتصالًا بالإنترنت.", L"Tavrynexo Archive 1.0\n快速的离线 ZIP 压缩工具。\n\n无需联网。", L"Tavrynexo Archive 1.0\n高速なオフライン ZIP アーカイバー。\n\nインターネット接続は不要です。") \
+X(AboutBody,  L"Tavrynexo Archive 1.1\nA fast, offline archiver: ZIP (AES-256), 7z, TAR, TAR.GZ.\n\nNo internet connection required.", L"Tavrynexo Archive 1.1\nأداة أرشفة سريعة دون إنترنت: ZIP (AES-256) و7z و TAR و TAR.GZ.\n\nلا يتطلب اتصالًا بالإنترنت.", L"Tavrynexo Archive 1.1\n快速的离线压缩工具：ZIP (AES-256)、7z、TAR、TAR.GZ。\n\n无需联网。", L"Tavrynexo Archive 1.1\n高速なオフライン アーカイバー: ZIP (AES-256)、7z、TAR、TAR.GZ。\n\nインターネット接続は不要です。") \
 X(PrgExtract, L"Extracting", L"جارٍ الاستخراج", L"正在解压", L"展開中") \
 X(PrgAdd,     L"Adding", L"جارٍ الإضافة", L"正在添加", L"追加中") \
 X(PrgTest,    L"Testing", L"جارٍ الاختبار", L"正在测试", L"テスト中") \
@@ -107,7 +113,7 @@ X(MsgNoArc,   L"Select an archive first.", L"حدّد أرشيفًا أولًا.
 X(MsgTestOk,  L"No errors found in {0} files.", L"لم يتم العثور على أخطاء في {0} ملف.", L"在 {0} 个文件中未发现错误。", L"{0} 個のファイルにエラーはありません。") \
 X(MsgTestBad, L"{0} errors found. First problem: {1}", L"تم العثور على {0} أخطاء. أول مشكلة: {1}", L"发现 {0} 个错误。第一个问题：{1}", L"{0} 件のエラーが見つかりました。最初の問題: {1}") \
 X(MsgWrongPw, L"Wrong password.", L"كلمة المرور غير صحيحة.", L"密码错误。", L"パスワードが正しくありません。") \
-X(MsgUnsup,   L"Unsupported archive feature (ZIP64 or an unknown compression method).", L"ميزة غير مدعومة (ZIP64 أو طريقة ضغط غير معروفة).", L"不支持的压缩特性 (ZIP64 或未知压缩方法)。", L"未対応の機能です (ZIP64 または不明な圧縮方式)。") \
+X(MsgUnsup,   L"Unsupported archive feature (ZIP64, password-protected 7z, or an unknown compression method).", L"ميزة غير مدعومة (ZIP64 أو 7z بكلمة مرور أو طريقة ضغط غير معروفة).", L"不支持的压缩特性 (ZIP64、带密码的 7z 或未知压缩方法)。", L"未対応の機能です (ZIP64、パスワード付き 7z、または不明な圧縮方式)。") \
 X(MsgCorrupt, L"The archive is corrupt. Try the Repair command.", L"الأرشيف تالف. جرّب أمر الإصلاح.", L"压缩文件已损坏。请尝试“修复”命令。", L"アーカイブが破損しています。修復コマンドをお試しください。") \
 X(MsgIo,      L"A file read/write error occurred.", L"حدث خطأ في قراءة/كتابة الملف.", L"发生文件读写错误。", L"ファイルの読み書きエラーが発生しました。") \
 X(MsgDelArc,  L"Delete the selected items from the archive?", L"حذف العناصر المحددة من الأرشيف؟", L"从压缩文件中删除所选项目？", L"選択した項目をアーカイブから削除しますか？") \

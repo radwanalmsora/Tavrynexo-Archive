@@ -18,6 +18,10 @@
 #define IDC_L2         1002
 #define IDC_L3         1003
 #define IDC_L4         1004
+#define IDC_L5         1005
+#define IDC_L6         1006
+#define IDC_FORMAT     1018
+#define IDC_ENC        1019
 #define IDC_NAME       1010
 #define IDC_BROWSE     1011
 #define IDC_LEVEL      1012

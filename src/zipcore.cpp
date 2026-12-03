@@ -1,4 +1,5 @@
 #include "zipcore.hpp"
+#include "crypto.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -294,11 +295,44 @@ void toDos(int64_t t, uint16_t& dt, uint16_t& dd) {
     dd = (uint16_t)(((y - 1980) << 9) | ((tm.tm_mon + 1) << 5) | tm.tm_mday);
 }
 
+// ---------------------------------------------------------------- helpers
+int64_t dosToUnix(uint16_t dt, uint16_t dd) {
+    std::tm t{}; t.tm_year = ((dd >> 9) & 0x7F) + 80; t.tm_mon = std::max(0, ((dd >> 5) & 0xF) - 1); t.tm_mday = std::max(1, dd & 0x1F);
+    t.tm_hour = dt >> 11; t.tm_min = (dt >> 5) & 0x3F; t.tm_sec = (dt & 0x1F) * 2; t.tm_isdst = -1;
+    return (int64_t)std::mktime(&t);
+}
+static void parseExtra(Entry& en, const uint8_t* x, size_t n) {
+    while (n >= 4) {
+        uint16_t id = rd16(x), sz = rd16(x + 2); if (4u + sz > n) break;
+        if (id == 0x9901 && sz >= 7) { en.aesVersion = rd16(x + 4); en.aes = x[8]; en.realMethod = rd16(x + 9); }
+        x += 4 + sz; n -= 4 + sz;
+    }
+    if (en.method == 99 && en.aesVersion == 2) en.hasCrc = false;       // AE-2: integrity is guaranteed by the HMAC
+}
+static std::vector<uint8_t> aesExtra(const Entry& e) {
+    if (!e.aes) return {};
+    return {0x01, 0x99, 0x07, 0x00, (uint8_t)(e.aesVersion & 0xFF), (uint8_t)(e.aesVersion >> 8), 'A', 'E', e.aes, (uint8_t)(e.realMethod & 0xFF), (uint8_t)(e.realMethod >> 8)};
+}
+
+const wchar_t* Archive::formatName(Format f) {
+    switch (f) { case Format::Zip: return L"ZIP"; case Format::SevenZip: return L"7z"; case Format::Tar: return L"TAR"; default: return L"TAR.GZ"; }
+}
+
 // ---------------------------------------------------------------- Archive (reader)
 Status Archive::open(const std::filesystem::path& p) {
-    path = p; entries.clear(); comment.clear(); base = 0;
+    path = p; entries.clear(); comment.clear(); base = 0; priv.reset(); mem.reset(); cache.reset(); cacheFolder = -1; format = Format::Zip;
+    uint8_t head[6] = {0};
+    { std::ifstream f(p, std::ios::binary); if (!f) return Status::IoError; f.read((char*)head, 6); f.seekg(0, std::ios::end); fileSize = (uint64_t)f.tellg(); }
+    static const uint8_t sig7z[6] = {'7', 'z', 0xBC, 0xAF, 0x27, 0x1C};
+    if (std::memcmp(head, sig7z, 6) == 0) { format = Format::SevenZip; return open7z(*this); }
+    if (head[0] == 0x1F && head[1] == 0x8B) { format = Format::TarGz; return openTar(*this, true); }
+    Status s = openZip(p);
+    if (s == Status::Corrupt) { entries.clear(); format = Format::Tar; if (openTar(*this, false) == Status::Ok) return Status::Ok; entries.clear(); format = Format::Zip; }
+    return s;
+}
+
+Status Archive::openZip(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary); if (!f) return Status::IoError;
-    f.seekg(0, std::ios::end); fileSize = (uint64_t)f.tellg();
     if (fileSize < 22) return Status::Corrupt;
     size_t tail = (size_t)std::min<uint64_t>(fileSize, 65557 + 22);
     std::vector<uint8_t> t(tail); f.seekg(fileSize - tail); f.read((char*)t.data(), tail);
@@ -325,26 +359,41 @@ Status Archive::open(const std::filesystem::path& p) {
         en.attr = rd32(c + 38); en.localOffset = rd32(c + 42);
         if (o + 46 + nl + xl + cl > cd.size()) return Status::Corrupt;
         en.name.assign((const char*)c + 46, nl);
+        parseExtra(en, c + 46 + nl, xl);
         entries.push_back(std::move(en)); o += 46 + nl + xl + cl;
     }
     return Status::Ok;
 }
 
 Status Archive::readRaw(const Entry& e, std::vector<uint8_t>& raw) const {
+    if (format != Format::Zip) return Status::Unsupported;
     std::ifstream f(path, std::ios::binary); if (!f) return Status::IoError;
     uint8_t h[30]; f.seekg(base + e.localOffset); f.read((char*)h, 30);
     if (!f || rd32(h) != 0x04034B50u) return Status::Corrupt;
     uint64_t start = base + e.localOffset + 30 + rd16(h + 26) + rd16(h + 28);
     if (start + e.csize > fileSize) return Status::Corrupt;
-    raw.resize(e.csize); f.seekg(start); f.read((char*)raw.data(), e.csize);
+    raw.resize((size_t)e.csize); f.seekg(start); f.read((char*)raw.data(), (std::streamsize)e.csize);
     return f ? Status::Ok : Status::IoError;
 }
 
 Status Archive::read(const Entry& e, const std::string& pw, std::vector<uint8_t>& out) const {
     out.clear(); if (e.isDir()) return Status::Ok;
+    if (format == Format::SevenZip) return read7z(*this, e, out);
+    if (format == Format::Tar || format == Format::TarGz) return readTar(*this, e, out);
     std::vector<uint8_t> raw; if (auto s = readRaw(e, raw); s != Status::Ok) return s;
-    size_t off = 0;
-    if (e.encrypted()) {
+    size_t off = 0, end = raw.size(); uint16_t method = e.method;
+    if (e.method == 99) {
+        if (e.aes != 3) return Status::Unsupported;                  // only AES-256 (what WinZip/7-Zip/WinRAR use by default)
+        if (pw.empty()) return Status::NeedPassword;
+        if (raw.size() < 16 + 2 + 10) return Status::Corrupt;
+        auto keys = crypto::pbkdf2HmacSha1(pw, raw.data(), 16, 1000, 66);
+        if (raw[16] != keys[64] || raw[17] != keys[65]) return Status::WrongPassword;
+        size_t dl = raw.size() - 18 - 10; uint8_t mac[20];
+        crypto::hmacSha1(keys.data() + 32, 32, raw.data() + 18, dl, mac);
+        if (std::memcmp(mac, raw.data() + 18 + dl, 10) != 0) return Status::Corrupt;
+        crypto::winzipCtr(keys.data(), raw.data() + 18, dl);
+        off = 18; end = 18 + dl; method = e.realMethod;
+    } else if (e.encrypted()) {
         if (pw.empty()) return Status::NeedPassword;
         if (raw.size() < 12) return Status::Corrupt;
         ZipKeys k(pw); uint8_t last = 0;
@@ -354,10 +403,10 @@ Status Archive::read(const Entry& e, const std::string& pw, std::vector<uint8_t>
         for (size_t i = 12; i < raw.size(); ++i) raw[i] = k.decrypt(raw[i]);
         off = 12;
     }
-    if (e.method == 0) out.assign(raw.begin() + off, raw.end());
-    else if (e.method == 8) { out.reserve(e.usize); if (!inflateBuffer(raw.data() + off, raw.size() - off, out)) return e.encrypted() ? Status::WrongPassword : Status::Corrupt; }
+    if (method == 0) out.assign(raw.begin() + off, raw.begin() + end);
+    else if (method == 8) { out.reserve((size_t)e.usize); if (!inflateBuffer(raw.data() + off, end - off, out)) return e.encrypted() ? Status::WrongPassword : Status::Corrupt; }
     else return Status::Unsupported;
-    if (out.size() != e.usize || crc32(0, out.data(), out.size()) != e.crc) return e.encrypted() ? Status::WrongPassword : Status::Corrupt;
+    if (out.size() != e.usize || (e.hasCrc && crc32(0, out.data(), out.size()) != e.crc)) return (e.encrypted() && e.method != 99) ? Status::WrongPassword : Status::Corrupt;
     return Status::Ok;
 }
 Status Archive::test(const Entry& e, const std::string& pw) const { std::vector<uint8_t> tmp; return read(e, pw, tmp); }
@@ -366,34 +415,49 @@ uint64_t Archive::totalUnpacked() const { uint64_t s = 0; for (auto& e : entries
 uint64_t Archive::totalPacked() const { uint64_t s = 0; for (auto& e : entries) s += e.csize; return s; }
 
 // ---------------------------------------------------------------- Writer
-struct Writer::Impl { std::ofstream f; std::filesystem::path path; std::vector<Entry> ents; uint64_t pos = 0; bool ok = true; };
+struct Writer::Impl {
+    std::ofstream f; std::filesystem::path path; std::vector<Entry> ents; uint64_t pos = 0;
+    Format fmt = Format::Zip; int crypto = 0, level = 3; std::vector<PendingEntry> pending;
+};
 Writer::~Writer() { if (d) { d->f.close(); delete d; } }
-bool Writer::begin(const std::filesystem::path& p) {
-    d = new Impl; d->path = p; d->f.open(p, std::ios::binary | std::ios::trunc); return (bool)d->f;
+bool Writer::begin(const std::filesystem::path& p, Format fmt) {
+    d = new Impl; d->path = p; d->fmt = fmt;
+    d->f.open(p, std::ios::binary | std::ios::trunc); return (bool)d->f;
 }
+void Writer::setCrypto(int mode) { if (d) d->crypto = mode; }
 void Writer::abort() { if (d) { d->f.close(); std::error_code ec; std::filesystem::remove(d->path, ec); } }
 
 static bool writeLocal(Writer::Impl& d, Entry& e, const uint8_t* data, size_t n) {
     if (d.pos + n + e.name.size() + 64 > 0xFFFFFFFFull) return false;
-    e.localOffset = (uint32_t)d.pos;
-    std::vector<uint8_t> h; wr32(h, 0x04034B50u); wr16(h, 20); wr16(h, e.flags); wr16(h, e.method); wr16(h, e.dosTime); wr16(h, e.dosDate);
-    wr32(h, e.crc); wr32(h, e.csize); wr32(h, e.usize); wr16(h, (uint16_t)e.name.size()); wr16(h, 0);
-    h.insert(h.end(), e.name.begin(), e.name.end());
-    d.f.write((const char*)h.data(), h.size()); if (n) d.f.write((const char*)data, n);
+    e.localOffset = (uint32_t)d.pos; auto ex = aesExtra(e);
+    std::vector<uint8_t> h; wr32(h, 0x04034B50u); wr16(h, e.aes ? 51 : 20); wr16(h, e.flags); wr16(h, e.method); wr16(h, e.dosTime); wr16(h, e.dosDate);
+    wr32(h, e.hasCrc ? e.crc : 0); wr32(h, (uint32_t)e.csize); wr32(h, (uint32_t)e.usize); wr16(h, (uint16_t)e.name.size()); wr16(h, (uint16_t)ex.size());
+    h.insert(h.end(), e.name.begin(), e.name.end()); h.insert(h.end(), ex.begin(), ex.end());
+    d.f.write((const char*)h.data(), (std::streamsize)h.size()); if (n) d.f.write((const char*)data, (std::streamsize)n);
     d.pos += h.size() + n; d.ents.push_back(e); return (bool)d.f;
 }
 
 Status Writer::addData(const std::string& name, const uint8_t* data, size_t n, int level, const std::string& pw,
                        uint16_t dt, uint16_t dd, uint32_t attr) {
+    if (d->fmt != Format::Zip) { PendingEntry pe; pe.name = name; pe.data.assign(data, data + n); pe.dosTime = dt; pe.dosDate = dd; pe.attr = attr; d->pending.push_back(std::move(pe)); d->level = level; return Status::Ok; }
     if (n > 0xFFFFFFF0ull) return Status::Unsupported;
-    Entry e; e.name = name; e.flags = 0x800; e.dosTime = dt; e.dosDate = dd; e.attr = attr; e.usize = (uint32_t)n; e.crc = crc32(0, data, n);
+    Entry e; e.name = name; e.flags = 0x800; e.dosTime = dt; e.dosDate = dd; e.attr = attr; e.usize = n; e.crc = crc32(0, data, n);
     std::vector<uint8_t> comp; const uint8_t* src = data; size_t sn = n; e.method = 0;
     if (level > 0 && n > 0) {
         deflateBuffer(data, n, level, comp);
         if (comp.size() < n) { e.method = 8; src = comp.data(); sn = comp.size(); }
     }
     std::vector<uint8_t> enc;
-    if (!pw.empty()) {
+    if (!pw.empty() && d->crypto == 1) {                                       // WinZip AES-256, AE-2
+        uint8_t salt[16]; crypto::randomBytes(salt, 16);
+        auto keys = crypto::pbkdf2HmacSha1(pw, salt, 16, 1000, 66);
+        std::vector<uint8_t> ct(src, src + sn); crypto::winzipCtr(keys.data(), ct.data(), ct.size());
+        uint8_t mac[20]; crypto::hmacSha1(keys.data() + 32, 32, ct.data(), ct.size(), mac);
+        enc.insert(enc.end(), salt, salt + 16); enc.push_back(keys[64]); enc.push_back(keys[65]);
+        enc.insert(enc.end(), ct.begin(), ct.end()); enc.insert(enc.end(), mac, mac + 10);
+        e.flags |= 1; e.realMethod = e.method; e.method = 99; e.aes = 3; e.aesVersion = 2; e.hasCrc = false;
+        src = enc.data(); sn = enc.size();
+    } else if (!pw.empty()) {                                                   // legacy ZipCrypto
         static std::mt19937 rng{std::random_device{}()};
         ZipKeys k(pw); e.flags |= 1; enc.reserve(sn + 12);
         for (int i = 0; i < 11; ++i) enc.push_back(k.encrypt((uint8_t)rng()));
@@ -401,30 +465,39 @@ Status Writer::addData(const std::string& name, const uint8_t* data, size_t n, i
         for (size_t i = 0; i < sn; ++i) enc.push_back(k.encrypt(src[i]));
         src = enc.data(); sn = enc.size();
     }
-    e.csize = (uint32_t)sn;
+    e.csize = sn;
     return writeLocal(*d, e, src, sn) ? Status::Ok : Status::IoError;
 }
 Status Writer::addDir(const std::string& name, uint16_t dt, uint16_t dd) {
-    Entry e; e.name = name; if (e.name.back() != '/') e.name += '/'; e.flags = 0x800; e.dosTime = dt; e.dosDate = dd; e.attr = 0x10;
+    std::string n = name; if (n.empty() || n.back() != '/') n += '/';
+    if (d->fmt != Format::Zip) { PendingEntry pe; pe.name = n; pe.dir = true; pe.dosTime = dt; pe.dosDate = dd; pe.attr = 0x10; d->pending.push_back(std::move(pe)); return Status::Ok; }
+    Entry e; e.name = n; e.flags = 0x800; e.dosTime = dt; e.dosDate = dd; e.attr = 0x10;
     return writeLocal(*d, e, nullptr, 0) ? Status::Ok : Status::IoError;
 }
 Status Writer::addRaw(const Entry& src, const std::vector<uint8_t>& raw) {
-    Entry e = src; e.flags &= ~8; e.csize = (uint32_t)raw.size();
+    if (d->fmt != Format::Zip) return Status::Unsupported;
+    Entry e = src; e.flags &= ~8; e.csize = raw.size();
     return writeLocal(*d, e, raw.data(), raw.size()) ? Status::Ok : Status::IoError;
 }
 bool Writer::finish(const std::string& comment) {
+    if (d->fmt != Format::Zip) {
+        d->f.close(); bool ok = d->fmt == Format::SevenZip ? write7zFile(d->path, d->pending, d->level)
+                                                          : writeTarFile(d->path, d->pending, d->fmt == Format::TarGz, d->level);
+        return ok;
+    }
     std::vector<uint8_t> cd;
     for (auto& e : d->ents) {
-        wr32(cd, 0x02014B50u); wr16(cd, 20); wr16(cd, 20); wr16(cd, e.flags); wr16(cd, e.method); wr16(cd, e.dosTime); wr16(cd, e.dosDate);
-        wr32(cd, e.crc); wr32(cd, e.csize); wr32(cd, e.usize); wr16(cd, (uint16_t)e.name.size()); wr16(cd, 0); wr16(cd, 0);
-        wr16(cd, 0); wr16(cd, 0); wr32(cd, e.attr); wr32(cd, e.localOffset);
-        cd.insert(cd.end(), e.name.begin(), e.name.end());
+        auto ex = aesExtra(e);
+        wr32(cd, 0x02014B50u); wr16(cd, 20); wr16(cd, e.aes ? 51 : 20); wr16(cd, e.flags); wr16(cd, e.method); wr16(cd, e.dosTime); wr16(cd, e.dosDate);
+        wr32(cd, e.hasCrc ? e.crc : 0); wr32(cd, (uint32_t)e.csize); wr32(cd, (uint32_t)e.usize); wr16(cd, (uint16_t)e.name.size()); wr16(cd, (uint16_t)ex.size()); wr16(cd, 0);
+        wr16(cd, 0); wr16(cd, 0); wr32(cd, e.attr); wr32(cd, (uint32_t)e.localOffset);
+        cd.insert(cd.end(), e.name.begin(), e.name.end()); cd.insert(cd.end(), ex.begin(), ex.end());
     }
-    uint32_t cdOff = (uint32_t)d->pos; d->f.write((const char*)cd.data(), cd.size());
+    uint32_t cdOff = (uint32_t)d->pos; d->f.write((const char*)cd.data(), (std::streamsize)cd.size());
     std::vector<uint8_t> eo; wr32(eo, 0x06054B50u); wr16(eo, 0); wr16(eo, 0);
     wr16(eo, (uint16_t)d->ents.size()); wr16(eo, (uint16_t)d->ents.size()); wr32(eo, (uint32_t)cd.size()); wr32(eo, cdOff);
-    wr16(eo, (uint16_t)std::min<size_t>(comment.size(), 65535)); eo.insert(eo.end(), comment.begin(), comment.begin() + std::min<size_t>(comment.size(), 65535));
-    d->f.write((const char*)eo.data(), eo.size()); d->f.flush(); bool ok = (bool)d->f; d->f.close(); return ok;
+    size_t cl = std::min<size_t>(comment.size(), 65535); wr16(eo, (uint16_t)cl); eo.insert(eo.end(), comment.begin(), comment.begin() + (std::ptrdiff_t)cl);
+    d->f.write((const char*)eo.data(), (std::streamsize)eo.size()); d->f.flush(); bool ok = (bool)d->f; d->f.close(); return ok;
 }
 
 // ---------------------------------------------------------------- Repair
@@ -440,18 +513,18 @@ int repair(const std::filesystem::path& src, const std::filesystem::path& dst) {
         e.crc = rd32(h + 14); e.csize = rd32(h + 18); e.usize = rd32(h + 22);
         size_t nl = rd16(h + 26), xl = rd16(h + 28), ds = p + 30 + nl + xl;
         if (ds > b.size() || nl == 0) { ++p; continue; }
-        e.name.assign((const char*)h + 30, nl);
-        size_t len = e.csize; bool ok = true;
+        e.name.assign((const char*)h + 30, nl); parseExtra(e, h + 30 + nl, xl);
+        size_t len = (size_t)e.csize; bool ok = true;
         if ((e.flags & 8) || (len == 0 && e.method == 8 && !e.isDir())) {
             if (e.flags & 1) { ++p; continue; }                       // size unknowable for encrypted+descriptor
             std::vector<uint8_t> tmp; size_t used = 0;
             if (e.method == 8 && inflateBuffer(&b[ds], b.size() - ds, tmp, &used)) {
-                len = used; e.usize = (uint32_t)tmp.size(); e.crc = crc32(0, tmp.data(), tmp.size());
+                len = used; e.usize = tmp.size(); e.crc = crc32(0, tmp.data(), tmp.size());
             } else ok = false;
         }
         if (!ok || ds + len > b.size()) { ++p; continue; }
-        e.csize = (uint32_t)len; e.attr = e.isDir() ? 0x10 : 0;
-        std::vector<uint8_t> raw(b.begin() + ds, b.begin() + ds + len);
+        e.csize = len; e.attr = e.isDir() ? 0x10 : 0;
+        std::vector<uint8_t> raw(b.begin() + (std::ptrdiff_t)ds, b.begin() + (std::ptrdiff_t)(ds + len));
         if (w.addRaw(e, raw) == Status::Ok) ++recovered;
         p = ds + len;
     }
