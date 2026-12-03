@@ -44,9 +44,20 @@ def archive_icon(n=256):
     rr(d,(13.5,19.5,18,24.5),1.0,fill=AMB,outline=(150,95,0,255),w=0.3)
     return im.resize((n,n),Image.LANCZOS)
 
-def make_ico(path, drawer, sizes=(256,128,64,48,32,24,16)):
-    base = drawer(256)
-    base.save(path, format="ICO", sizes=[(s,s) for s in sizes])
+def make_ico(path, drawer, sizes=(16,24,32,48,64,128,256)):
+    """Writes a classic ICO (BMP/DIB frames, no PNG compression) so that old rc.exe accepts it."""
+    base = drawer(256); frames = []
+    for sz in sizes:
+        im = base.resize((sz, sz), Image.LANCZOS) if sz != 256 else base
+        px = im.tobytes("raw", "BGRA")
+        rows = b"".join(px[(sz-1-y)*sz*4:(sz-y)*sz*4] for y in range(sz))          # bottom-up
+        mask = b"\x00" * (((sz + 31)//32)*4*sz)                                       # AND mask: fully opaque (alpha rules)
+        hdr = struct.pack("<IiiHHIIiiII", 40, sz, sz*2, 1, 32, 0, len(rows)+len(mask), 0, 0, 0, 0)
+        frames.append((sz, hdr + rows + mask))
+    out = struct.pack("<HHH", 0, 1, len(frames)); offset = 6 + 16*len(frames); data = b""
+    for sz, blob in frames:
+        out += struct.pack("<BBBBHHII", sz % 256, sz % 256, 0, 0, 1, 32, len(blob), offset + len(data)); data += blob
+    open(path, "wb").write(out + data)
 
 # ---------------- toolbar glyphs (48-unit space) ----------------
 def g_add(d):
