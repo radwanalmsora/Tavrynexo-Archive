@@ -344,7 +344,7 @@ static bool rewriteArchive(HWND parent, const fs::path& dest, const ArchiveFile*
     std::set<std::wstring> newNames; for (auto& a : adds) newNames.insert(lower(a.arcName));
     size_t total = adds.size() + (src ? src->a.entries.size() : 0) + 1, done = 0;
     if (src) for (size_t i = 0; i < src->a.entries.size() && ok; ++i, ++done) {
-        if (!keep(i) || newNames.count(lower(src->names[i]))) continue;
+        if (!keep((int)i) || newNames.count(lower(src->names[i]))) continue;
         if (!pr.step(src->names[i], (int)(done * 100 / total))) { canceled = true; ok = false; break; }
         const auto& se = src->a.entries[i];
         if (src->a.format == tvx::Format::Zip && fmt == tvx::Format::Zip) {            // fast path: copy compressed bytes untouched
