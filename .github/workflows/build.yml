@@ -7,7 +7,17 @@ on:
   workflow_dispatch:
 
 jobs:
+  core-selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Round-trip test of the archive engine (ZIP, AES-256, 7z, TAR, TAR.GZ)
+        run: |
+          g++ -std=c++20 -O2 -o selftest tests/core_selftest.cpp src/zipcore.cpp src/crypto.cpp src/lzma.cpp src/tar.cpp src/sevenzip.cpp
+          ./selftest
+
   build-windows:
+    needs: core-selftest
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,4 +41,3 @@ jobs:
           name: TavrynexoArchive-windows-x64
           path: dist/TavrynexoArchive.exe
           if-no-files-found: error
-          
