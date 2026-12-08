@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Generates every Tavrynexo Archive icon (PNG / ICO / toolbar BMP). Original artwork."""
 from PIL import Image, ImageDraw
-import struct, os, math
+import struct, os, math, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from brand_icons import app_icon as brand_app_icon, archive_icon as brand_archive_icon
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets")
 S = 8  # supersampling
 
@@ -46,9 +48,9 @@ def archive_icon(n=256):
 
 def make_ico(path, drawer, sizes=(16,24,32,48,64,128,256)):
     """Writes a classic ICO (BMP/DIB frames, no PNG compression) so that old rc.exe accepts it."""
-    base = drawer(256); frames = []
+    frames = []
     for sz in sizes:
-        im = base.resize((sz, sz), Image.LANCZOS) if sz != 256 else base
+        im = drawer(sz)                                   # each frame rendered natively (crisp small sizes)
         px = im.tobytes("raw", "BGRA")
         rows = b"".join(px[(sz-1-y)*sz*4:(sz-y)*sz*4] for y in range(sz))          # bottom-up
         mask = b"\x00" * (((sz + 31)//32)*4*sz)                                       # AND mask: fully opaque (alpha rules)
@@ -113,8 +115,8 @@ def save_bmp32(img, path):
 
 def main():
     os.makedirs(f"{OUT}/toolbar", exist_ok=True)
-    app_icon(512).save(f"{OUT}/app_icon.png"); archive_icon(512).save(f"{OUT}/archive_icon.png")
-    make_ico(f"{OUT}/app.ico", app_icon); make_ico(f"{OUT}/archive.ico", archive_icon)
+    brand_app_icon(1024).save(f"{OUT}/app_icon.png"); brand_archive_icon(1024).save(f"{OUT}/archive_icon.png")
+    make_ico(f"{OUT}/app.ico", brand_app_icon); make_ico(f"{OUT}/archive.ico", brand_archive_icon)
     for fn,name in zip(GLYPHS,NAMES): glyph(fn,128).save(f"{OUT}/toolbar/{name}.png")
     for size in (48,32):
         strip = Image.new("RGBA",(size*len(GLYPHS),size),(0,0,0,0))
