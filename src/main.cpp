@@ -1,5 +1,6 @@
 // Tavrynexo Archive 1.0 - native Win32 / C++20 archive manager (offline, no third-party libraries)
 #include "dialogs.hpp"
+#include <appmodel.h>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -571,6 +572,8 @@ static void setLang(int l) {
 }
 
 // =============================================================== main window
+// True when running from the Microsoft Store (MSIX). Registry writes there are virtualised, so Explorer integration is unavailable.
+static bool isPackaged() { UINT32 len = 0; return GetCurrentPackageFullName(&len, nullptr) != APPMODEL_ERROR_NO_PACKAGE; }
 static HMENU buildMenu() {
     HMENU bar = CreateMenu(), f = CreatePopupMenu(), c = CreatePopupMenu(), t = CreatePopupMenu(), fav = CreatePopupMenu(), o = CreatePopupMenu(), h = CreatePopupMenu(), lg = CreatePopupMenu();
     AppendMenuW(f, MF_STRING, ID_FILE_OPEN, T(Str::Open).c_str()); AppendMenuW(f, MF_STRING, ID_FILE_CLOSE, T(Str::Close).c_str());
@@ -583,7 +586,8 @@ static HMENU buildMenu() {
     const wchar_t* ln[] = {L"English", L"العربية", L"中文 (简体)", L"日本語"};
     for (int i = 0; i < 4; ++i) AppendMenuW(lg, MF_STRING | (i == (int)g_lang ? MF_CHECKED : 0), ID_LANG_BASE + i, ln[i]);
     AppendMenuW(o, MF_POPUP, (UINT_PTR)lg, T(Str::Language).c_str()); AppendMenuW(o, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(o, MF_STRING, ID_SHELL_ON, T(Str::ShellOn).c_str()); AppendMenuW(o, MF_STRING, ID_SHELL_OFF, T(Str::ShellOff).c_str());
+    UINT shellFlags = MF_STRING | (isPackaged() ? MF_GRAYED : 0);
+    AppendMenuW(o, shellFlags, ID_SHELL_ON, T(Str::ShellOn).c_str()); AppendMenuW(o, shellFlags, ID_SHELL_OFF, T(Str::ShellOff).c_str());
     AppendMenuW(h, MF_STRING, ID_HELP_ABOUT, T(Str::About).c_str());
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)f, T(Str::MFile).c_str()); AppendMenuW(bar, MF_POPUP, (UINT_PTR)c, T(Str::MCommands).c_str());
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)t, T(Str::MTools).c_str()); AppendMenuW(bar, MF_POPUP, (UINT_PTR)fav, T(Str::MFavorites).c_str());
