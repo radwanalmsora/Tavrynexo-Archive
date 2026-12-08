@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  APP_VERSION: 1.1.${{ github.run_number }}.0      # Store rule: 4th number must stay 0; each submission needs a higher version
+
 jobs:
   core-selftest:
     runs-on: ubuntu-latest
@@ -19,13 +22,17 @@ jobs:
   build-windows:
     needs: core-selftest
     runs-on: windows-latest
-    env:
-      APP_VERSION: 1.1.${{ github.run_number }}.0      # Store rule: 4th number must stay 0; each submission needs a higher version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cmakeArch: x64,   msixArch: x64,   sideload: true  }
+          - { cmakeArch: ARM64, msixArch: arm64, sideload: false }
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure (MSVC, x64, Release)
-        run: cmake -S . -B build -A x64
+      - name: Configure (MSVC, ${{ matrix.cmakeArch }}, Release)
+        run: cmake -S . -B build -A ${{ matrix.cmakeArch }}
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -34,10 +41,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/Release/TavrynexoArchive.exe dist/
-          Get-Item dist/TavrynexoArchive.exe | Format-List Name, Length
+          Copy-Item build/Release/TavrynexoArchive.exe "dist/TavrynexoArchive-${{ matrix.msixArch }}.exe"
+          Get-ChildItem dist | Format-Table Name, Length
 
-      - name: Package MSIX for Microsoft Store (unsigned - the Store signs it)
+      - name: Package MSIX (unsigned - the Store signs it)
         shell: pwsh
         run: |
           $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1
@@ -45,14 +52,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path layout/Assets | Out-Null
           Copy-Item build/Release/TavrynexoArchive.exe layout/
           Copy-Item store/Assets/* layout/Assets/
-          $xml = (Get-Content store/AppxManifest.xml -Raw) -replace 'Version="1\.1\.0\.0"', "Version=`"$env:APP_VERSION`""
+          $xml = (Get-Content store/AppxManifest.xml -Raw) -replace 'Version="1\.1\.0\.0"', "Version=`"$env:APP_VERSION`"" -replace 'ProcessorArchitecture="x64"', 'ProcessorArchitecture="${{ matrix.msixArch }}"'
           [System.IO.File]::WriteAllText("$PWD/layout/AppxManifest.xml", $xml, (New-Object System.Text.UTF8Encoding($false)))
           New-Item -ItemType Directory -Force -Path store-package | Out-Null
-          & $makeappx.FullName pack /d layout /p "store-package/TavrynexoArchive_${env:APP_VERSION}_x64.msix" /o
+          & $makeappx.FullName pack /d layout /p "store-package/TavrynexoArchive_${env:APP_VERSION}_${{ matrix.msixArch }}.msix" /o
           if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }
           Get-ChildItem store-package | Format-Table Name, Length
 
       - name: Self-signed copy for local sideload testing (optional)
+        if: matrix.sideload
         continue-on-error: true
         shell: pwsh
         run: |
@@ -67,23 +75,51 @@ jobs:
           & $signtool.FullName sign /fd SHA256 /f test.pfx /p tavrynexo-test (Get-ChildItem sideload-test/*.msix).FullName
           "1) Double-click TavrynexoArchive_test.cer > Install Certificate > Local Machine > Trusted People`n2) Double-click the .msix to install" | Set-Content sideload-test/HOW_TO_INSTALL.txt
 
-      - name: Upload exe (portable)
+      - name: Upload portable exe
         uses: actions/upload-artifact@v4
         with:
-          name: TavrynexoArchive-portable-exe
-          path: dist/TavrynexoArchive.exe
+          name: portable-exe-${{ matrix.msixArch }}
+          path: dist/*.exe
           if-no-files-found: error
 
-      - name: Upload MSIX for the Store (submit this file in Partner Center)
+      - name: Upload MSIX
         uses: actions/upload-artifact@v4
         with:
-          name: TavrynexoArchive-STORE-msix
+          name: msix-${{ matrix.msixArch }}
           path: store-package/*.msix
           if-no-files-found: error
 
       - name: Upload sideload test package
+        if: matrix.sideload
         uses: actions/upload-artifact@v4
         with:
-          name: TavrynexoArchive-sideload-test
+          name: TavrynexoArchive-sideload-test-x64
           path: sideload-test/*
           if-no-files-found: ignore
+
+  store-bundle:
+    needs: build-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: msix-*
+          path: packages
+          merge-multiple: true
+
+      - name: Create .msixbundle (x64 + ARM64) for the Microsoft Store
+        shell: pwsh
+        run: |
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          Get-ChildItem packages | Format-Table Name, Length
+          New-Item -ItemType Directory -Force -Path bundle | Out-Null
+          & $makeappx.FullName bundle /d packages /p "bundle/TavrynexoArchive_${env:APP_VERSION}.msixbundle" /bv $env:APP_VERSION /o
+          if ($LASTEXITCODE -ne 0) { throw "makeappx bundle failed" }
+          Get-ChildItem bundle | Format-Table Name, Length
+
+      - name: Upload STORE bundle (submit this file in Partner Center)
+        uses: actions/upload-artifact@v4
+        with:
+          name: TavrynexoArchive-STORE-msixbundle
+          path: bundle/*.msixbundle
+          if-no-files-found: error
